@@ -1,0 +1,278 @@
+#include <Servo.h>
+
+// ==================== PIN DEFINITIONS ====================
+// Ultrasonic Sensor Pins
+const int trigPin = 10;
+const int echoPin = 11;
+
+// Servo Motors
+Servo motorA;  // Loading servo (45° back & forth)
+Servo motorB;  // Rotation servo (0° to 180° sweep)
+
+const int motorAPin = 9;   // Loading servo
+const int motorBPin = 6;   // Rotation servo
+
+// Relay Module for DC Motors (Boosters)
+const int relayDC1 = 5;    // Controls DC1
+const int relayDC2 = 4;    // Controls DC2
+
+// LEDs
+const int redLED = 8;
+const int greenLED = 7;
+
+// Buzzer
+const int buzzerPin = 12;
+
+// ==================== SETTINGS ====================
+const int minDistance = 2;     // Minimum detection distance (cm)
+const int maxDistance = 70;    // Maximum detection distance (cm)
+
+// Servo MotorA (Loading) Settings
+const int motorA_angle1 = 0;    // Position 1 (0 degrees)
+const int motorA_angle2 = 45;   // Position 2 (45 degrees)
+const int motorA_delay = 500;   // Delay between movements (milliseconds)
+
+// Servo MotorB (Rotation) Settings
+const int motorB_min = 0;       // Minimum angle (0 degrees)
+const int motorB_max = 180;     // Maximum angle (180 degrees)
+const int motorB_delay = 15;    // Delay for smooth sweeping (milliseconds)
+
+// ==================== VARIABLES ====================
+long duration;
+int distance;
+bool objectDetected = false;
+bool motorB_direction = true;   // true = increasing angle, false = decreasing angle
+int motorB_currentAngle = 0;
+unsigned long lastMotorAToggle = 0;
+bool motorA_position = false;    // false = angle1, true = angle2
+unsigned long lastBuzzerTime = 0;
+int buzzerPatternDelay = 0;
+
+// ==================== SETUP ====================
+void setup() {
+  // Initialize pins
+  pinMode(trigPin, OUTPUT);
+  pinMode(echoPin, INPUT);
+  pinMode(relayDC1, OUTPUT);
+  pinMode(relayDC2, OUTPUT);
+  pinMode(redLED, OUTPUT);
+  pinMode(greenLED, OUTPUT);
+  pinMode(buzzerPin, OUTPUT);
+  
+  // Initialize relays to OFF
+  digitalWrite(relayDC1, LOW);
+  digitalWrite(relayDC2, LOW);
+  
+  // Initialize LEDs
+  digitalWrite(redLED, LOW);
+  digitalWrite(greenLED, HIGH);  // Green ON initially (no object)
+  
+  // Attach servos
+  motorA.attach(motorAPin);
+  motorB.attach(motorBPin);
+  
+  // Initialize servo positions
+  motorA.write(motorA_angle1);
+  motorB.write(motorB_min);
+  
+  // Start Serial Monitor
+  Serial.begin(9600);
+  Serial.println("=== OBJECT DETECTION SYSTEM STARTED ===");
+  Serial.println("MotorB: Sweeping continuously");
+  Serial.println("Green LED: ON (No object detected)");
+  Serial.println("========================================");
+  Serial.println();
+}
+
+// ==================== MAIN LOOP ====================
+void loop() {
+  // Read distance from ultrasonic sensor
+  distance = readDistance();
+  
+  // Display distance on Serial Monitor
+  Serial.print("Distance: ");
+  Serial.print(distance);
+  Serial.println(" cm");
+  
+  // Check if object is detected within range
+  if (distance >= minDistance && distance <= maxDistance) {
+    // ========== OBJECT DETECTED ==========
+    if (!objectDetected) {
+      // Object just entered the detection zone
+      objectDetected = true;
+      Serial.println(">>> OBJECT DETECTED! <<<");
+      Serial.println("Actions: MotorB STOPPED | MotorA ACTIVE | DC Motors ON | Red LED ON | Buzzer ACTIVE");
+      
+      // Stop MotorB (rotation servo)
+      motorB.write(motorB_currentAngle);  // Hold current position
+      
+      // Turn on Red LED, turn off Green LED
+      digitalWrite(redLED, HIGH);
+      digitalWrite(greenLED, LOW);
+      
+      // Turn on DC motors (boosters)
+      digitalWrite(relayDC1, HIGH);
+      digitalWrite(relayDC2, HIGH);
+      Serial.println("DC Motors: ON (Opposite directions)");
+    }
+    
+    // ===== ACTIONS WHILE OBJECT IS DETECTED =====
+    
+    // 1. MotorA: Continuous 45° back & forth rotation (loading pellets)
+    controlMotorA();
+    
+    // 2. Buzzer: Pattern based on distance
+    controlBuzzer(distance);
+    
+    // MotorB remains stopped (holding position)
+    // DC motors remain ON
+    // Red LED remains ON
+    
+  } else {
+    // ========== NO OBJECT DETECTED ==========
+    if (objectDetected) {
+      // Object just left the detection zone
+      objectDetected = false;
+      Serial.println(">>> NO OBJECT DETECTED <<<");
+      Serial.println("Actions: MotorB RESUME | MotorA STOPPED | DC Motors OFF | Green LED ON | Buzzer OFF");
+      
+      // Turn on Green LED, turn off Red LED
+      digitalWrite(redLED, LOW);
+      digitalWrite(greenLED, HIGH);
+      
+      // Turn off DC motors
+      digitalWrite(relayDC1, LOW);
+      digitalWrite(relayDC2, LOW);
+      Serial.println("DC Motors: OFF");
+      
+      // Turn off buzzer
+      noTone(buzzerPin);
+      
+      // Reset MotorA to starting position
+      motorA.write(motorA_angle1);
+      motorA_position = false;
+    }
+    
+    // ===== ACTIONS WHILE NO OBJECT =====
+    
+    // MotorB: Continuous 0° to 180° sweeping
+    controlMotorB();
+    
+    // MotorA remains stopped
+    // Buzzer remains OFF
+    // DC motors remain OFF
+    // Green LED remains ON
+  }
+  
+  delay(50);  // Small delay for stability
+}
+
+// ==================== FUNCTIONS ====================
+
+// Function to read distance from ultrasonic sensor
+int readDistance() {
+  // Clear the trigPin
+  digitalWrite(trigPin, LOW);
+  delayMicroseconds(2);
+  
+  // Send a 10 microsecond pulse
+  digitalWrite(trigPin, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(trigPin, LOW);
+  
+  // Read the echoPin
+  duration = pulseIn(echoPin, HIGH);
+  
+  // Calculate distance in cm
+  int distance = duration * 0.034 / 2;
+  
+  // Return 999 if reading is invalid (out of range)
+  if (distance <= 0 || distance > 400) {
+    return 999;
+  }
+  
+  return distance;
+}
+
+// Function to control MotorA (Loading servo) - Continuous 45° back & forth
+void controlMotorA() {
+  unsigned long currentTime = millis();
+  
+  if (currentTime - lastMotorAToggle >= motorA_delay) {
+    lastMotorAToggle = currentTime;
+    
+    if (!motorA_position) {
+      // Move to 45 degrees
+      motorA.write(motorA_angle2);
+      motorA_position = true;
+      Serial.println("MotorA: Loading pellets (moving to 45°)");
+    } else {
+      // Move back to 0 degrees
+      motorA.write(motorA_angle1);
+      motorA_position = false;
+      Serial.println("MotorA: Returning to ready position (0°)");
+    }
+  }
+}
+
+// Function to control MotorB (Rotation servo) - Continuous 0° to 180° sweep
+void controlMotorB() {
+  if (motorB_direction) {
+    // Increasing angle (0° to 180°)
+    motorB_currentAngle++;
+    motorB.write(motorB_currentAngle);
+    
+    if (motorB_currentAngle >= motorB_max) {
+      motorB_direction = false;  // Change direction
+      Serial.println("MotorB: Reached 180°, reversing direction");
+    }
+  } else {
+    // Decreasing angle (180° to 0°)
+    motorB_currentAngle--;
+    motorB.write(motorB_currentAngle);
+    
+    if (motorB_currentAngle <= motorB_min) {
+      motorB_direction = true;  // Change direction
+      Serial.println("MotorB: Reached 0°, reversing direction");
+    }
+  }
+  
+  delay(motorB_delay);
+}
+
+// Function to control buzzer based on distance
+void controlBuzzer(int dist) {
+  // Determine buzzer pattern based on distance
+  if (dist < 10) {
+    // Very close (2-10cm): Fast beeping (100ms on, 100ms off)
+    buzzerPatternDelay = 100;
+    tone(buzzerPin, 2000);  // High pitch
+    delay(buzzerPatternDelay);
+    noTone(buzzerPin);
+    delay(buzzerPatternDelay);
+    
+  } else if (dist < 30) {
+    // Close (10-30cm): Medium beeping (200ms on, 200ms off)
+    buzzerPatternDelay = 200;
+    tone(buzzerPin, 1500);  // Medium-high pitch
+    delay(buzzerPatternDelay);
+    noTone(buzzerPin);
+    delay(buzzerPatternDelay);
+    
+  } else if (dist < 50) {
+    // Medium distance (30-50cm): Slow beeping (300ms on, 300ms off)
+    buzzerPatternDelay = 300;
+    tone(buzzerPin, 1000);  // Medium pitch
+    delay(buzzerPatternDelay);
+    noTone(buzzerPin);
+    delay(buzzerPatternDelay);
+    
+  } else {
+    // Far but within range (50-70cm): Very slow beeping (400ms on, 400ms off)
+    buzzerPatternDelay = 400;
+    tone(buzzerPin, 500);   // Low pitch
+    delay(buzzerPatternDelay);
+    noTone(buzzerPin);
+    delay(buzzerPatternDelay);
+  }
+}
